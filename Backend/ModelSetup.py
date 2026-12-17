@@ -18,6 +18,10 @@ def download_models(config: Config, progress=print):
     os.environ["HF_HUB_ETAG_TIMEOUT"] = "60"
     from huggingface_hub import hf_hub_download, snapshot_download
     models = config.directory / "models"
+    # A removable model drive can leave a broken Windows junction behind.
+    # Leave the link intact so reconnecting that drive still works.
+    if os.path.lexists(models) and not models.is_dir():
+        models = config.directory / "local-models"
     models.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(models).free < 2 * 1024 ** 3:
         raise RuntimeError("Free at least 2 GB for the local speech and chat models.")

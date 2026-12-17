@@ -10,5 +10,11 @@ pywin32>=311; sys_platform == "win32"
 pycaw==20251023; sys_platform == "win32"
 pywinauto==0.6.9; sys_platform == "win32"
 psutil>=7,<8
-pillow>=12,<13
+pillow>=12.1,<13
+winrt-Windows.Media.Ocr; sys_platform == "win32"
+winrt-Windows.Graphics.Imaging; sys_platform == "win32"
+winrt-Windows.Storage.Streams; sys_platform == "win32"
+winrt-Windows.Foundation; sys_platform == "win32"
+winrt-Windows.Foundation.Collections; sys_platform == "win32"
+winrt-Windows.Globalization; sys_platform == "win32"
 python-dotenv>=1.2,<2

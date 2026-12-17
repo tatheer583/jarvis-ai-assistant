@@ -10,55 +10,66 @@ $ErrorActionPreference = "Stop"
 $Project = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $Runtime = Join-Path $env:LOCALAPPDATA "Jarvis\runtime"
 
-# Finds Python 3.11 and sets $PythonExe/$PythonArgs to invoke it.
+$PythonExe = Join-Path $Runtime "Scripts\python.exe"
+
+function Test-Python311([string]$Path) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    try {
+        & $Path -c "import sys; sys.exit(sys.version_info[:2] != (3, 11))" 2>$null
+        return $LASTEXITCODE -eq 0
+    } catch { return $false }
+}
+
 function Find-Python311 {
-    foreach ($name in @("py", "python")) {
-        $command = Get-Command $name -ErrorAction SilentlyContinue
-        if (-not $command) { continue }
-        foreach ($versionArgs in @(@("-3.11"), @())) {
-            & $command.Source @versionArgs -c "import sys; sys.exit(0 if sys.version_info[:2] == (3, 11) else 1)" 2>$null
-            if ($LASTEXITCODE -eq 0) {
-                $script:PythonExe = $command.Source
-                $script:PythonArgs = $versionArgs
-                return
-            }
-        }
-    }
-    # A just-installed Python is often not on the current terminal's PATH yet.
-    foreach ($fixed in @(
-            (Join-Path $env:LOCALAPPDATA "Programs\Python\Python311\python.exe"),
+    $launcher = Get-Command py.exe -CommandType Application -ErrorAction SilentlyContinue
+    $python = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue
+    foreach ($path in @(
+            $launcher.Source,
             (Join-Path $env:LOCALAPPDATA "Programs\Python\Launcher\py.exe"),
+            $python.Source,
+            (Join-Path $env:LOCALAPPDATA "Programs\Python\Python311\python.exe"),
             "C:\Program Files\Python311\python.exe",
             "C:\Program Files (x86)\Python311\python.exe")) {
-        if (-not (Test-Path -LiteralPath $fixed)) { continue }
-        $versionArgs = @(); if ($fixed -like "*py.exe") { $versionArgs = @("-3.11") }
-        & $fixed @versionArgs -c "import sys; sys.exit(0 if sys.version_info[:2] == (3, 11) else 1)" 2>$null
-        if ($LASTEXITCODE -eq 0) {
-            $script:PythonExe = $fixed
-            $script:PythonArgs = $versionArgs
-            return
+        if (-not $path -or -not (Test-Path -LiteralPath $path)) { continue }
+        if ($path -like "*\py.exe") {
+            try { $path = & $path -3.11 -c "import sys; print(sys.executable)" 2>$null }
+            catch { continue }
         }
+        if (Test-Python311 $path) { return $path }
     }
-    throw "Python 3.11 was not found. Install it from https://www.python.org/downloads/ (tick 'Add python.exe to PATH'), then run this script again."
+    # uv manages standalone interpreters that may not be registered on PATH.
+    if (Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue) {
+        try {
+            $path = uv.exe python find --offline --system 3.11 2>$null
+            if (Test-Python311 $path) { return $path }
+        } catch { Write-Verbose "No local Python 3.11 found by uv." }
+    }
+    throw "Install Python 3.11 from https://www.python.org/downloads/ and run setup again."
 }
 
-if (Test-Path -LiteralPath (Join-Path $Runtime "Scripts\python.exe")) {
+if (Test-Python311 $PythonExe) {
     Write-Host "Using the existing runtime at $Runtime" -ForegroundColor Green
-    $PythonExe = Join-Path $Runtime "Scripts\python.exe"
-    $PythonArgs = @()
 } else {
-    Find-Python311
-    Write-Host "Creating the Jarvis runtime at $Runtime (this can take a minute)..."
-    New-Item -ItemType Directory -Force -Path (Split-Path $Runtime) | Out-Null
-    & $PythonExe @PythonArgs -m venv $Runtime
-    if ($LASTEXITCODE -ne 0) { throw "Could not create the Python runtime." }
-    $PythonExe = Join-Path $Runtime "Scripts\python.exe"
-    $PythonArgs = @()
+    $BasePython = Find-Python311
+    $Config = Join-Path $Runtime "pyvenv.cfg"
+    if (Test-Path -LiteralPath $Config) {
+        if (-not (Select-String -LiteralPath $Config -Pattern '^version\s*=\s*3\.11\.' -Quiet)) {
+            throw "The runtime at $Runtime is not a Python 3.11 environment. Move it aside and rerun setup."
+        }
+        # Refresh only the interpreter and venv metadata. Keep installed packages.
+        Copy-Item -LiteralPath $Config -Destination "$Config.$(Get-Date -Format yyyyMMddHHmmss).bak"
+        Write-Host "Repairing the Jarvis runtime with $BasePython..."
+        & $BasePython -m venv --upgrade $Runtime
+    } else {
+        Write-Host "Creating the Jarvis runtime at $Runtime..."
+        & $BasePython -m venv $Runtime
+    }
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Python311 $PythonExe)) {
+        throw "Could not prepare the Python runtime. Close Jarvis and run setup again."
+    }
 }
 
-& $PythonExe -m pip install --upgrade pip
-if ($LASTEXITCODE -ne 0) { throw "Could not update pip." }
-& $PythonExe -m pip install -r (Join-Path $Project "Requirements.txt")
+& $PythonExe -m pip install --disable-pip-version-check -r (Join-Path $Project "Requirements.txt")
 if ($LASTEXITCODE -ne 0) { throw "Installing Jarvis dependencies failed. Check your internet connection and try again." }
 
 # PyQt5 bundles a 2020-era Visual C++ runtime next to its Qt binaries. When the

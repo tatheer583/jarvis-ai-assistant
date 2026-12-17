@@ -50,6 +50,7 @@ DEFINITIONS = {
     "keys": (Risk.HIGH, "Send a validated shortcut"), "mouse": (Risk.HIGH, "Move or click the pointer"),
     "grid": (Risk.HIGH, "Operate the pointer grid"), "volume": (Risk.LOW, "Set audio volume"),
     "click_control": (Risk.HIGH, "Click a named accessible control"),
+    "screen": (Risk.HIGH, "Inspect, annotate or activate controls in an explicit live session"),
     "file_action": (Risk.HIGH, "Create, copy, move, rename or recycle a local item"),
     "pause_listening": (Risk.LOW, "Pause microphone"), "interface": (Risk.LOW, "Show or hide Jarvis"),
     "web": (Risk.MEDIUM, "Open a web search URL"), "type": (Risk.HIGH, "Dictate into the selected app"),
@@ -62,6 +63,7 @@ DEFINITIONS = {
     "reindex": (Risk.MEDIUM, "Refresh filename index"),
 }
 OPTIONS = {
+    "screen": {"operation": str},
     "open": {"kind": str}, "find": {"kind": str}, "choose": {"index": int},
     "window": {"operation": str}, "keys": {"count": int},
     "mouse": {"amount": int, "direction": str, "x": int, "y": int},
@@ -85,6 +87,9 @@ def validate_command(command):
         if type(value) is not allowed[key]:
             raise ValueError("Invalid parameter type")
     action, target, options = command.action, command.target, command.options
+    if action == "screen" and options.get("operation") not in {
+            "describe", "read", "ask", "guide", "next", "labels", "highlight", "clear", "activate", "end", "color"}:
+        raise ValueError("Unknown screen operation")
     if action == "keys":
         from Backend.InputControls import key_codes
         key_codes(target)

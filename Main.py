@@ -23,6 +23,7 @@ def main():
     parser.add_argument("--engine", action="store_true", help="Run the local Tauri engine over standard input/output")
     parser.add_argument("--download-models", action="store_true", help="Explicit one-time model download")
     parser.add_argument("--no-listen", action="store_true")
+    parser.add_argument("--live", action="store_true", help="Open the floating live session bar")
     parser.add_argument("--check", action="store_true", help="Report local setup without opening the GUI or microphone")
     parser.add_argument("--command", help="Execute one desktop command and print its result")
     args = parser.parse_args()
@@ -44,7 +45,9 @@ def main():
         print(result.message)
         return 0 if result.success else 1
     from Frontend.GUI import GraphicalUserInterface
-    return GraphicalUserInterface()
+    if args.live:
+        return GraphicalUserInterface(config, no_listen=args.no_listen, live=True)
+    return GraphicalUserInterface(config, no_listen=args.no_listen)
 
 if __name__ == "__main__":
     sys.exit(main())

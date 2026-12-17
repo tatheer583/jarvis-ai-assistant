@@ -18,6 +18,10 @@ SHORTCUTS = {
 }
 
 def parse_control(text):
+    from Backend.LiveScreen import screen_command
+    screen = screen_command(text)
+    if screen:
+        return screen
     lower = text.casefold().strip().rstrip('.?!')
     if lower in SHORTCUTS:
         return Command('keys', SHORTCUTS[lower])

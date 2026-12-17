@@ -17,6 +17,7 @@ from Backend.Desktop import Desktop
 from Backend.FileIndex import FileIndex
 from Backend.FileActions import FileActions
 from Backend.LocalBrain import LocalBrain, ModelUnavailable
+from Backend.LiveScreen import LiveScreen
 from Backend.Store import Store
 from Backend.Events import EventBus
 from Backend.Audit import AuditLog
@@ -39,6 +40,8 @@ HELP = """Try these commands:
 • Click / right click / move mouse right 100 / scroll down
 • Show grid / zoom five / click five / hide grid
 • Click the Save button / focus Chrome / maximize notepad
+• In Live session: show labels / click label three / highlight Save
+• Read screen / ask screen what does this error mean / guide me to change the font / next step
 • Create folder Projects in documents / copy file PATH to downloads
 • Recycle file PATH (asks for confirmation)
 • Mute / unmute / set volume to 40 percent / next track
@@ -54,6 +57,7 @@ class Assistant:
         self.index = FileIndex(self.store)
         self.files = FileActions(config, self.index)
         self.desktop = desktop or Desktop()
+        self.screen = LiveScreen()
         self.events = events or EventBus()
         self.audit = audit or AuditLog(config.directory, config.settings.audit_retention_days)
         self.security = SecurityManager()
@@ -100,6 +104,7 @@ class Assistant:
         if token is not None:
             token.cancel()
         self.security.clear()
+        self.screen.clear()
         self.desktop.grid_region = None
         self.brain.stop()
 
@@ -118,10 +123,12 @@ class Assistant:
         private = self.security.decide("memory.read", Risk.MEDIUM, self._context, legacy_allowed=True).allowed
         try:
             with cancellation_scope(self._token):
-                history = self.store.history(6) if private else []
-                if private:
-                    self.store.add_message("user", text)
                 commands = commands_override if commands_override is not None else parse_commands(text)
+                # Screen text, answers and control labels are session-only.
+                persist = private and all(c.action != "screen" for c in commands)
+                history = self.store.history(6) if persist else []
+                if persist:
+                    self.store.add_message("user", text)
                 self._stream_chat = len(commands) == 1 and commands[0].action == "chat"
                 if self.pending and not self.awaiting_reply():
                     self.pending = None
@@ -131,16 +138,28 @@ class Assistant:
                     result = ActionResult.fail("confirm", "Please give power or recycle actions as a separate command.")
                 else:
                     results = []
-                    for command in commands:
+                    for index, command in enumerate(commands):
+                        if self.screen.active:
+                            if command.action != "screen":
+                                self.screen.labels = ()
+                            self.events.emit("live_step", {"step": index + 1, "count": len(commands),
+                                                          "action": command.action})
                         result = self._invoke(command, history)
                         results.append(result)
-                        if self.pending or result.action == "exit" or result.error in {"cancelled", "timeout", "permission_denied", "audit_unavailable"}:
+                        if (self.pending or result.action == "exit" or (result.data or {}).get("end_session")
+                                or (self.screen.active and not result.success)
+                                or result.error in {"cancelled", "timeout", "permission_denied", "audit_unavailable"}):
                             break
+                        if (self.screen.active and command.action == "open" and index+1 < len(commands)
+                                and commands[index+1].action in {"keys", "type", "screen", "click_control", "mouse"}):
+                            if not self._wait_for_app(command.target):
+                                results.append(ActionResult.fail("window", "I couldn't verify the new window. Select it and try the next step."))
+                                break
                     result = results[0] if len(results) == 1 else ActionResult(
                         all(r.success for r in results), "batch", "\n".join(r.message for r in results),
                         {"results": [r.to_dict() for r in results]},
                         next((r.error for r in results if r.error), None))
-                if private:
+                if persist:
                     self.store.add_message("assistant", result.message)
                 task.state = (TaskState.CANCELLED if self._token.event.is_set() else
                               TaskState.WAITING if self.pending else
@@ -154,6 +173,14 @@ class Assistant:
             self._token = None
             self._lock.release()
 
+    def _wait_for_app(self, name):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not self._token.event.wait(0.1):
+            self.desktop.remember_foreground()
+            if any(w["hwnd"] == self.desktop.last_external_window for w in self.desktop.matching_windows(name)):
+                return True
+        return False
+
     def _choices(self, items: list[dict], action: str) -> ActionResult:
         self.pending = {"kind": "choice", "items": items, "action": action, "session_id": self._context.session_id, "principal_id": self._context.principal.id, "expires": time.monotonic() + 90}
         listing = "\n".join(f"{i}. {item['name']}" for i, item in enumerate(items, 1))
@@ -161,6 +188,12 @@ class Assistant:
 
     def _execute(self, cmd: Command, history: list[dict]) -> ActionResult:
         action, target = cmd.action, cmd.target
+        if action == "screen":
+            try:
+                local = self.brain.local if isinstance(self.brain, AIOrchestrator) else self.brain
+                return self.screen.run(cmd.options["operation"], target, self.desktop, local)
+            except ModelUnavailable as exc:
+                return ActionResult.fail(action, str(exc), error="model_missing")
         if action == "help":
             return ActionResult.ok(action, HELP)
         if action == "cancel":

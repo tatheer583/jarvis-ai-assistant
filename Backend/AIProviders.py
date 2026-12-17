@@ -20,8 +20,8 @@ class LocalProvider:
     def ready(self):
         return self.brain.ready()
 
-    def reply(self, text, history=None, *, on_delta=None):
-        return self.brain.reply(text, history, on_delta=on_delta)
+    def reply(self, text, history=None, *, on_delta=None, screen=False):
+        return self.brain.reply(text, history, on_delta=on_delta, screen=screen)
 
     def stop(self):
         self.brain.stop()

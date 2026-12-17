@@ -25,7 +25,7 @@ class Services:
             "memory.read": Risk.MEDIUM, "files.search": Risk.MEDIUM,
             "windows.read": Risk.MEDIUM, "settings.update": Risk.MEDIUM,
             "files.index": Risk.MEDIUM, "models.download": Risk.MEDIUM,
-            "system.autostart": Risk.HIGH,
+            "system.autostart": Risk.HIGH, "screen.watch": Risk.HIGH,
         }
         if operation not in scopes:
             raise PermissionDenied("unknown_service_operation")
@@ -63,6 +63,22 @@ class Services:
 
     def windows(self, *, context=None):
         return self.call("windows.read", self.assistant.desktop.windows, context=context)
+
+    def watch_window(self, hwnd, cancelled):
+        """One read-only OCR sample for the explicitly pinned live window."""
+        desktop, screen = self.assistant.desktop, self.assistant.screen
+
+        def allowed():
+            return (not cancelled.is_set() and screen.active and hwnd
+                    and desktop.last_external_window == hwnd and screen.reader.available(hwnd))
+
+        def sample():
+            if not allowed():
+                return ""
+            lines = screen.reader.read(hwnd)
+            return "\n".join(c.name for c in lines)[:4000] if allowed() else ""
+
+        return self.call("screen.watch", sample, context=self.context("qt"))
 
     def update_settings(self, values):
         with self._settings_lock:

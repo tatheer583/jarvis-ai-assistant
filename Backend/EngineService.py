@@ -2,6 +2,7 @@
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
+import io
 import json
 import logging
 import os
@@ -15,7 +16,7 @@ from Backend.Services import Services
 from Backend.Tasks import CancellationToken
 from Backend.Events import EventBus
 from Backend.ReplyStream import spoken_boundary
-from Backend.Commands import parse_command
+from Backend.Commands import parse_command, parse_commands
 from Backend.Config import Config, PROJECT_DIR
 from Backend.VoiceInput import VoiceInput, microphones
 from Backend.VoiceOutput import VoiceOutput, installed_voices, startup_greeting
@@ -40,6 +41,7 @@ class EngineService:
             on_enabled=lambda enabled: self.emit('listening', enabled),
             suppressed=lambda: self.busy.is_set() or self.speaker.speaking.is_set(),
             followup=self.assistant.awaiting_reply)
+        self.text_only = False
         self._connected = False
         self._active_token = None
         self._generation = 0
@@ -79,7 +81,7 @@ class EngineService:
             if now - self._progress_at >= 0.08:
                 self.emit("reply_progress", {"task_id": task.id, "content": self._reply_text})
                 self._progress_at = now
-            if not self._spoken_prefix and self.config.settings.voice_provider == "windows":
+            if not self.text_only and not self._spoken_prefix and self.config.settings.voice_provider == "windows":
                 boundary = spoken_boundary(self._reply_text)
                 if 0 < boundary <= 600:
                     # Start the first sentence now; queue the remainder on success.
@@ -89,7 +91,7 @@ class EngineService:
 
     def _speak_result(self, result, token):
         with self.state_lock:
-            if token.event.is_set() or result.action in {"grid", "mouse", "keys"}:
+            if self.text_only or token.event.is_set() or result.action in {"grid", "mouse", "keys"}:
                 return
             if (result.success and result.action == "chat" and self._spoken_prefix
                     and self._reply_text.strip() == result.message.strip()):
@@ -328,26 +330,36 @@ class EngineService:
                 self._first_reply_at = None
                 if self.speaker.speaking.is_set():
                     self.speaker.stop()
-            self.emit('message', {'role': 'user', 'content': text})
-            self.set_status('Working on your command…')
             try:
+                ephemeral = self.assistant.screen.active and any(c.action == "screen" for c in parse_commands(text))
+                if not ephemeral:
+                    self.emit('message', {'role': 'user', 'content': text})
+                self.set_status('Working on your command…')
                 result = self.services.execute(text, source=source, token=token)
                 self.emit("response_timing", {
                     "first_text_ms": round((self._first_reply_at - self._command_started) * 1000) if self._first_reply_at else None,
                     "duration_ms": round((time.monotonic() - self._command_started) * 1000),
                     "action": result.action, "success": result.success,
                 })
-                self.emit('message', {'role': 'assistant', 'content': result.message})
-                self.emit('result', result.to_dict())
+                if not ephemeral:
+                    self.emit('message', {'role': 'assistant', 'content': result.message})
+                if not token.event.is_set():
+                    self.emit('result', result.to_dict())
                 if result.action in {'reindex', 'file_action'} and result.success:
                     self.refresh_index()
                 if result.action == 'pause_listening':
                     self.voice.set_enabled(False)
                 if result.action == 'exit':
                     self.emit('quit', True)
-                # Grid actions stay quiet so follow-up clicks are fast.
-                self._speak_result(result, token)
-                self.emit('activity', self.services.memory())
+                # A speech or activity refresh failure must not replace a completed reply.
+                try:
+                    self._speak_result(result, token)
+                except Exception:
+                    log.exception('Speech failed after command completion')
+                try:
+                    self.emit('activity', self.services.memory())
+                except Exception:
+                    log.exception('Activity refresh failed after command completion')
             except Exception as exc:
                 self.speaker.stop()
                 log.exception('Command failed')
@@ -427,6 +439,48 @@ class EngineService:
         if self._scan and self._scan.is_alive():
             self._scan.join(timeout=2)
 
+def _input_lines(stream):
+    """Keep the Windows stdin pipe idle between requests.
+
+    A pending synchronous read can block native DLL initialization on worker
+    threads until the next request arrives. Peek before reading, and let Python
+    buffer lines and decode UTF-8 sequences that span multiple reads.
+    """
+    if sys.platform != 'win32' or not hasattr(stream, 'buffer'):
+        yield from stream
+        return
+    import msvcrt
+    import win32file
+    import win32pipe
+    import winerror
+    handle = msvcrt.get_osfhandle(stream.fileno())
+    if win32file.GetFileType(handle) != win32file.FILE_TYPE_PIPE:
+        yield from stream
+        return
+
+    class PipeReader(io.RawIOBase):
+        def readable(self):
+            return True
+
+        def readinto(self, buffer):
+            try:
+                while True:
+                    _, available, _ = win32pipe.PeekNamedPipe(handle, 0)
+                    if available:
+                        break
+                    time.sleep(0.02)
+                _, chunk = win32file.ReadFile(handle, min(available, len(buffer)))
+            except win32file.error as exc:
+                if exc.winerror in (winerror.ERROR_BROKEN_PIPE, winerror.ERROR_NO_DATA):
+                    return 0
+                raise
+            buffer[:len(chunk)] = chunk
+            return len(chunk)
+
+    with io.TextIOWrapper(io.BufferedReader(PipeReader()), encoding='utf-8') as lines:
+        yield from lines
+
+
 def serve(config, *, no_listen=False):
     # Frozen Python can ignore PYTHONUTF8. Rust always sends/reads UTF-8 JSON.
     for stream in (sys.stdin, sys.stdout):
@@ -446,13 +500,13 @@ def serve(config, *, no_listen=False):
                 transport.flush()
             except (BrokenPipeError, OSError):
                 pass
-    if no_listen:
-        config.settings.listen_on_startup = False
     service = EngineService(config, emit)
     executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix='JarvisRequest')
     slots = threading.BoundedSemaphore(16)
     def respond(request):
         try:
+            if no_listen and request.get('op') == 'connect':
+                request['no_listen'] = True
             data = service.handle(request)
             if 'id' in request:
                 emit('response', {'id': request['id'], 'value': data})
@@ -463,7 +517,7 @@ def serve(config, *, no_listen=False):
                 emit('error', str(exc))
     emit('ready', {'edition': 'Jarvis Desktop', 'transport': 'stdio'})
     try:
-        for line in sys.stdin:
+        for line in _input_lines(sys.stdin):
             if len(line) > 200000:
                 emit('error', 'Local request exceeds 200 KB.')
                 continue

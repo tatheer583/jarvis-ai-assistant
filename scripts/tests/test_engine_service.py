@@ -1,4 +1,5 @@
 import io
+import os
 import tempfile
 import threading
 import time
@@ -8,7 +9,7 @@ from unittest.mock import Mock, patch
 from Backend.Assistant import Assistant
 from Backend.Config import Config
 from Backend.Services import Services
-from Backend.EngineService import EngineService, validate_request, serve
+from Backend.EngineService import EngineService, validate_request, serve, _input_lines
 
 class FakeSpeaker:
     def __init__(self, *args):
@@ -75,6 +76,33 @@ class EngineServiceTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.engine.handle({"op":"devices"})
         self.assertEqual(self.engine.handle({"op":"snapshot"})["security"]["mode"], "legacy_local")
+
+    @unittest.skipUnless(os.name == "nt", "Windows pipe transport")
+    def test_pipe_waits_for_bytes_and_decodes_split_unicode(self):
+        import win32file
+        import win32pipe
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "r", encoding="utf-8") as stream, os.fdopen(writer, "wb") as output:
+            lines = _input_lines(stream)
+            original = win32pipe.PeekNamedPipe
+            payload = "hello اردو\r\nnext".encode()
+            cuts = [7, len(payload)]
+
+            def peek(handle, size):
+                info = original(handle, size)
+                if not info[1]:
+                    if cuts:
+                        end = cuts.pop(0)
+                        output.write(payload[:end] if cuts else payload[7:end])
+                        output.flush()
+                    else:
+                        output.close()
+                return info
+
+            with patch.object(win32pipe, "PeekNamedPipe", side_effect=peek), \
+                 patch.object(win32file, "ReadFile", wraps=win32file.ReadFile) as read:
+                self.assertEqual(list(lines), ["hello اردو\n", "next"])
+                self.assertEqual([c.args[1] for c in read.call_args_list], [7, len(payload) - 7])
 
     def test_stop_transport_does_not_wait_for_saturated_request_pool(self):
         release = threading.Event()

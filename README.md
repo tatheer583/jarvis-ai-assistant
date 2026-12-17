@@ -10,8 +10,12 @@ No cloud. No API keys. Your voice, chats and files never leave this computer.
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6)
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![AI](https://img.shields.io/badge/AI-100%25%20local-teal)
-![Tests](https://img.shields.io/badge/tests-160%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-179%20passing-brightgreen)
 ![License](https://img.shields.io/badge/License-MIT-green)
+
+**Live session** · work over another Windows app with voice, text and numbered controls
+
+<img src="docs/images/screenshot-live.png" width="512" alt="Jarvis live controls for labels, OCR, the mouse grid and window watching"/>
 
 **Assistant page** · ask, dictate, chat with the local model
 <img src="docs/images/screenshot-assistant.png" width="860" alt="Jarvis assistant page: voice orb, conversation, quick launch"/>
@@ -23,6 +27,30 @@ No cloud. No API keys. Your voice, chats and files never leave this computer.
 <img src="docs/images/screenshot-settings.png" width="860" alt="Jarvis settings page"/>
 
 </div>
+
+## Live session on Windows
+
+After setup, double-click **Launch-Live.cmd** for the floating PyQt bar with the microphone initially off. In the PyQt desktop, choose **Live session** or press **Ctrl+Alt+L**. If you already have Jarvis open, restart it once after updating. The packaged Tauri interface does not include this bar.
+
+Select a window, then type a command or enable **Mic** and say “Jarvis” before each request. **Voice replies** switches between spoken and text-only command responses for this session. Drag the top bar to move it.
+
+| Try this | What happens |
+| --- | --- |
+| Show labels | Numbers up to 30 visible controls for 25 seconds. |
+| Highlight the Save button | Outlines matching controls. Text-only OCR matches are visual guides. |
+| Click label three | Checks the original window and control identity, then invokes that control once. |
+| Change highlight color to gold | Changes annotation outlines to gold, mint, pink or blue. |
+| Show grid → zoom five → click two | Narrows the mouse grid for controls without accessibility support. Give each command separately. |
+| Read screen | Extracts text from the selected window with Windows OCR. |
+| Ask screen what does this error mean | Sends the first 1,200 characters of OCR text to local Qwen with your question. |
+| Guide me to save this document → next step | Suggests a control by name, verifies its label number, then refreshes when asked. You choose each action. |
+| Open Notepad then type Hello | Waits up to five seconds for a matching window before typing. |
+
+Choose **Watch** to read the same window every three seconds. Switching apps, stopping or ending the session clears the live text. OCR requires an installed Windows OCR language. Avoid sensitive windows. Screen captures stay in memory, screen commands and responses skip persistent chat history, and ordinary chat and typed commands use their usual local history.
+
+**Stop** cancels pending work and pauses the microphone. Sending another request from the bar interrupts the current task. During non-pointer actions, moving the mouse also requests a stop. Use **End session**, **Ctrl+Alt+L** or press **Esc twice** to return to the main app. Completed actions remain applied.
+
+This edition uses Windows accessibility controls and OCR. It cannot interpret arbitrary images, reliably understand every custom interface or autonomously complete arbitrary tasks. Check model suggestions before acting. The new screen phrases are in English.
 
 ## What Jarvis can do
 
@@ -64,7 +92,7 @@ Typed ─┼─> Command parser ─> tool registry ─> policy/confirmation ─>
 Chat  ─┘        (English + Urdu)                    (local-only, no network)
 ```
 
-Deterministic parsing handles actions; only genuine questions fall through to the local chat model. Model output is always text — never an executable command. The stdio transport is UTF-8 and rejects unknown operations or renderer-supplied identity claims.
+Deterministic parsing handles actions. Questions and screen guidance use the local chat model. Generated text cannot execute commands. The stdio transport is UTF-8 and rejects unknown operations or renderer-supplied identity claims.
 
 ## Development
 
@@ -73,6 +101,7 @@ Use Python 3.11, the packages in `Requirements.txt`, Node/npm and Rust MSVC for 
 ```powershell
 & "$env:LOCALAPPDATA\Jarvis\runtime\Scripts\python.exe" -B -m unittest discover -s scripts/tests -q
 & "$env:LOCALAPPDATA\Jarvis\runtime\Scripts\python.exe" -B scripts/smoke_engine.py
+& "$env:LOCALAPPDATA\Jarvis\runtime\Scripts\python.exe" -B scripts/smoke_live.py  # temporary Windows test window
 & "$env:LOCALAPPDATA\Jarvis\runtime\Scripts\python.exe" -B scripts/preview_ui.py   # UI screenshots
 ```
 

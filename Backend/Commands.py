@@ -128,12 +128,12 @@ def parse_command(text: str) -> Command:
 
 def parse_commands(text: str) -> list[Command]:
     """Keep all text after dictation/note commands literal, including in a batch."""
-    literal = {"note", "type", "reminder", "content", "message", "image", "chat", "file_action"}
+    literal = {"note", "type", "reminder", "content", "message", "image", "chat", "file_action", "screen"}
     initial = parse_command(text)
     if initial.action in literal:
         return [initial]
     raw = clean(text, strip_punctuation=False)
-    boundary = re.compile(r"\s+(?:and then|then|and)\s+(?=(?:open|close|launch|start|mute|unmute|volume|search|find|play|lock|shutdown|restart|press|type|click|scroll|minimize|maximize|focus|move|recycle|delete)\b)", re.I)
+    boundary = re.compile(r"\s+(?:and then|then|and)\s+(?=(?:open|close|launch|start|mute|unmute|volume|search|find|play|lock|shutdown|restart|press|type|click|scroll|minimize|maximize|focus|move|recycle|delete|highlight|show labels|read screen|describe screen)\b)", re.I)
     commands, start = [], 0
     for match in boundary.finditer(raw):
         command = parse_command(raw[start:match.start()])

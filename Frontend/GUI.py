@@ -12,7 +12,7 @@ import wave
 from pathlib import Path
 
 from PyQt5.QtCore import Qt, QTimer, QSize, QProcess, pyqtSignal, QRectF
-from PyQt5.QtGui import QColor, QFont, QIcon, QPainter, QPen
+from PyQt5.QtGui import QColor, QFont, QIcon, QPainter, QPen, QTextCursor
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QVBoxLayout, QHBoxLayout, QGridLayout,
     QPushButton, QLabel, QStackedWidget, QLineEdit, QTextBrowser, QListWidget, QListWidgetItem,
@@ -21,6 +21,7 @@ from PyQt5.QtWidgets import (
 )
 from Backend.Config import Config, PROJECT_DIR
 from Frontend.theme import STYLE
+from Frontend.Live import LiveBar
 
 def label(text, style="Muted", wrap=True):
     widget = QLabel(text)
@@ -77,6 +78,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.config, self.controller, self.preview = config, controller, preview
         self._quitting = False
+        self._partial_start = None
         self._jobs = []
         self._hotkey = False
         self._recording = False
@@ -109,6 +111,11 @@ class MainWindow(QMainWindow):
             nav.clicked.connect(lambda checked, page=i: self.go_to(page))
             side.addWidget(nav)
             self.nav.append(nav)
+        side.addSpacing(16)
+        self.live_button = button("Live session", self.toggle_live, True)
+        side.addWidget(self.live_button)
+        self.live_shortcut = label("Ctrl + Alt + L", "Muted")
+        side.addWidget(self.live_shortcut)
         side.addStretch()
         side.addWidget(label("ON YOUR COMPUTER", "Eyebrow"))
         side.addWidget(label("No cloud AI connection.\nYour voice and chat stay local."))
@@ -120,11 +127,13 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self._assistant_page())
         self.pages.addWidget(self._files_page())
         self.pages.addWidget(self._settings_page())
+        self.live = LiveBar(self)
         self.go_to(0)
         self.task_done.connect(self._task_finished)
         self.files_found.connect(self._fill_files)
         if controller:
             controller.message.connect(self.add_message)
+            controller.reply_progress.connect(self.show_progress)
             controller.status.connect(self.set_status)
             controller.level.connect(self.set_level)
             controller.busy_changed.connect(self._busy_changed)
@@ -348,7 +357,23 @@ class MainWindow(QMainWindow):
         if page == 2:
             self.refresh_model_status()
 
+    def _clear_progress(self):
+        if self._partial_start is not None:
+            cursor = QTextCursor(self.chat.document())
+            cursor.setPosition(self._partial_start)
+            cursor.movePosition(QTextCursor.End, QTextCursor.KeepAnchor)
+            cursor.removeSelectedText()
+            self._partial_start = None
+
+    def show_progress(self, text):
+        self._clear_progress()
+        if text:
+            start = self.chat.document().characterCount() - 1
+            self.add_message("assistant", text)
+            self._partial_start = start
+
     def add_message(self, role, text):
+        self._clear_progress()
         title = "YOU" if role == "user" else "JARVIS"
         color = "#9fb2cd" if role == "user" else "#79e5ce"
         safe = html.escape(str(text)).replace("\n", "<br>")
@@ -365,15 +390,15 @@ class MainWindow(QMainWindow):
         self.core.update()
 
     def send_text(self, text=None):
-        if type(text) is not str:
-            text = self.input.text()
-        text = text.strip()
+        from_input = not isinstance(text, str)
+        text = (self.input.text() if from_input else text).strip()
         if not text:
             return
-        self.input.clear()
+        if self.controller and not self.controller.submit(text):
+            return
+        if from_input:
+            self.input.clear()
         self.choices.hide()
-        if self.controller:
-            self.controller.submit(text)
         self.go_to(0)
 
     def _prefill(self, text):
@@ -390,19 +415,24 @@ class MainWindow(QMainWindow):
         if self.controller:
             self.controller.voice.set_enabled(self.mic_button.isChecked())
 
+    def toggle_live(self):
+        if self.live.isVisible():
+            self.live.finish()
+        else:
+            self.live.start()
+
     def listen_once(self):
-        self.showNormal()
-        self.raise_()
-        self.activateWindow()
+        if not self.live.isVisible():
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
         if self.controller:
             self.controller.speaker.stop()
             self.controller.voice.set_enabled(True, once=True)
 
     def stop_speech(self):
         if self.controller:
-            self.controller.speaker.stop()
             self.controller.stop()
-        self.set_status("Stopped speaking.")
 
     def _mic_changed(self, enabled):
         self.mic_button.blockSignals(True)
@@ -668,8 +698,9 @@ class MainWindow(QMainWindow):
 
     def _setup_tray(self):
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
-        menu = QMenu()
+        menu = QMenu(self)
         menu.addAction("Show Jarvis", lambda: (self.showNormal(), self.raise_(), self.activateWindow()))
+        menu.addAction("Toggle live session", self.toggle_live)
         menu.addAction("Listen once", self.listen_once)
         menu.addAction("Pause microphone", lambda: self.controller and self.controller.voice.set_enabled(False))
         menu.addSeparator()
@@ -687,11 +718,16 @@ class MainWindow(QMainWindow):
         if os.name == "nt":
             self._hotkey = bool(ctypes.windll.user32.RegisterHotKey(int(self.winId()), 1, 0x0001 | 0x0002 | 0x4000, ord("J")))
             ctypes.windll.user32.RegisterHotKey(int(self.winId()), 2, 0x0001 | 0x0002 | 0x4000, 0x1B)
+            if not ctypes.windll.user32.RegisterHotKey(int(self.winId()), 3, 0x4003, ord("L")):
+                self.live_shortcut.setText("Shortcut unavailable")
 
     def nativeEvent(self, eventType, message):
         if os.name == "nt":
             from ctypes import wintypes
             msg = wintypes.MSG.from_address(int(message))
+            if msg.message == 0x0312 and msg.wParam == 3:
+                self.toggle_live()
+                return True, 0
             if msg.message == 0x0312 and msg.wParam == 2 and self.controller:
                 self.controller.stop()
                 return True, 0
@@ -705,10 +741,13 @@ class MainWindow(QMainWindow):
             self.hide()
             event.ignore()
             return
+        if self.live.isVisible():
+            self.live.finish(restore=False)
         event.accept()
         if os.name == "nt":
             ctypes.windll.user32.UnregisterHotKey(int(self.winId()), 1)
             ctypes.windll.user32.UnregisterHotKey(int(self.winId()), 2)
+            ctypes.windll.user32.UnregisterHotKey(int(self.winId()), 3)
         if self.controller:
             self.controller.close()
         for process in self._jobs:
@@ -721,21 +760,24 @@ class MainWindow(QMainWindow):
         self.close()
         QApplication.instance().quit()
 
-def GraphicalUserInterface():
+def GraphicalUserInterface(config=None, *, no_listen=False, live=False):
     from Backend.Controller import Controller
     from PyQt5.QtCore import QLockFile
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
     app = QApplication(sys.argv)
     app.setApplicationName("Jarvis")
-    app.setQuitOnLastWindowClosed(False)
-    config = Config()
+    app.setQuitOnLastWindowClosed(True)
+    config = config or Config()
     lock = QLockFile(str(config.directory / "desktop.lock"))
     if not lock.tryLock(100):
         QMessageBox.information(None, "Jarvis is running", "Jarvis is already running. Open it from the system tray.")
         return 0
     controller = Controller(config)
     window = MainWindow(config, controller)
+    controller.start(no_listen=no_listen)
     window.show()
+    if live:
+        QTimer.singleShot(0, window.toggle_live)
     app.aboutToQuit.connect(controller.close)
     result = app.exec_()
     lock.unlock()
